@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Radiology Protocol Assistant | 放射科醫囑翻譯與 CT Protocol 智慧輔助系統</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", Roboto, sans-serif; background-color: #f4f7fb; color: #1e293b; }
+    .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05); }
+    .badge-green { background-color: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .badge-yellow { background-color: #fef9c3; color: #854d0e; border: 1px solid #fde047; }
+    .badge-red { background-color: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    // 資料庫版本號：用於自動覆蓋舊版 localStorage，避免殘留或重複資料
+    const DB_VERSION = '2026-12-20-v3-clean';
+
+    // 預設初始化資料（已完整更新為院內指定 IS、HCC、泌尿科 HCC 規範）
+    const INITIAL_PROTOCOLS = [
+      {
+        id: 'IS', code: 'IS', name: 'IS',
+        bodyRegion: 'General Abdomen',
+        phases: [
+          { phase: 'A', range: 'Diaphragm to Symphysis' },
+          { phase: 'V', range: 'Diaphragm to Symphysis' }
+        ],
+        scanPhase: ['A', 'V'],
+        scanRange: 'Diaphragm to Symphysis',
+        contrast: 'IV Contrast',
+        description: 'General Abdomen Protocol (IS)',
+        specialNotes: '依院內規範設定',
+        reviewStatus: '已審核'
+      },
+      {
+        id: 'HCC', code: 'HCC', name: 'HCC',
+        bodyRegion: 'Hepatobiliary',
+        phases: [
+          { phase: 'A', range: 'Liver to Kidney' },
+          { phase: 'A1', range: 'Liver to Kidney' },
+          { phase: 'V', range: 'Liver to Kidney' },
+          { phase: 'D', range: 'Diaphragm to Symphysis' }
+        ],
+        scanPhase: ['A', 'A1', 'V', 'D'],
+        scanRange: 'A/A1/V: Liver to Kidney; D: Diaphragm to Symphysis',
+        contrast: 'IV Contrast (動態掃描)',
+        description: 'Hepatobiliary Protocol (HCC)',
+        specialNotes: '依院內規範設定',
+        reviewStatus: '已審核'
+      },
+      {
+        id: 'URO_HCC', code: 'URO_HCC', name: '泌尿科 HCC',
+        bodyRegion: 'Urology',
+        phases: [
+          { phase: 'A', range: 'Diaphragm to Symphysis' },
+          { phase: 'V', range: 'Diaphragm to Symphysis' },
+          { phase: 'D', range: 'Diaphragm to Symphysis' }
+        ],
+        scanPhase: ['A', 'V', 'D'],
+        scanRange: 'Diaphragm to Symphysis',
+        contrast: 'IV Contrast',
+        description: 'Urology Protocol (泌尿科 HCC)',
+        specialNotes: '依院內規範設定',
+        reviewStatus: '已審核'
+      }
+    ];
+
+    // 正式 Order Phrase Database（共 28 筆：IS 18 筆、HCC 3 筆、泌尿科 HCC 7 筆）
+    const INITIAL_KEYWORDS = [
+      // === A. IS（共 18 筆）===
+      { id: 'IS001', englishKeyword: 'Ileus', synonyms: [], abbreviation: '', chineseMeaning: '腸阻塞', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS002', englishKeyword: 'Ischemia', synonyms: [], abbreviation: '', chineseMeaning: '缺血', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS003', englishKeyword: 'GI tract carcinoma', synonyms: [], abbreviation: '', chineseMeaning: '腸胃道癌', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS004', englishKeyword: 'Diverticulitis', synonyms: [], abbreviation: '', chineseMeaning: '憩室炎', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS005', englishKeyword: 'Internal bleeding', synonyms: [], abbreviation: '', chineseMeaning: '內出血', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS006', englishKeyword: 'Obstructive jaundice (stone induced)', synonyms: ['Obstructive jaundice'], abbreviation: '', chineseMeaning: '阻塞性黃疸', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS007', englishKeyword: 'Appendicitis with rupture', synonyms: [], abbreviation: '', chineseMeaning: '闌尾炎併破裂', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS008', englishKeyword: 'Appendicitis without rupture', synonyms: [], abbreviation: '', chineseMeaning: '闌尾炎未破裂', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS009', englishKeyword: 'Intraabdominal infection, abscess', synonyms: ['Intraabdominal infection', 'abscess'], abbreviation: '', chineseMeaning: '腹內感染、膿瘍', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS010', englishKeyword: 'Biliary tract infection (cholangitis, cholecystitis)', synonyms: ['Biliary tract infection', 'cholangitis', 'cholecystitis'], abbreviation: '', chineseMeaning: '膽道感染', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS011', englishKeyword: 'GYN tumor', synonyms: [], abbreviation: '', chineseMeaning: '婦科腫瘤', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '婦科疾病已正式歸類至 IS', notes: '', reviewStatus: '已審核' },
+      { id: 'IS012', englishKeyword: 'Endometrial cancer', synonyms: [], abbreviation: '', chineseMeaning: '子宮內膜癌', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '婦科疾病已正式歸類至 IS', notes: '', reviewStatus: '已審核' },
+      { id: 'IS013', englishKeyword: 'PPI', synonyms: [], abbreviation: 'PPI', chineseMeaning: '', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Other', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS014', englishKeyword: 'Ovary ca', synonyms: ['Ovarian cancer'], abbreviation: '', chineseMeaning: '卵巢癌', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '婦科疾病已正式歸類至 IS', notes: '', reviewStatus: '已審核' },
+      { id: 'IS015', englishKeyword: 'Rectal cancer', synonyms: [], abbreviation: '', chineseMeaning: '直腸癌', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS016', englishKeyword: 'Colon cancer', synonyms: [], abbreviation: '', chineseMeaning: '大腸癌', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS017', englishKeyword: 'Sigmoid colon cancer', synonyms: [], abbreviation: '', chineseMeaning: '乙狀結腸癌', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'IS018', englishKeyword: 'Lymphoma', synonyms: [], abbreviation: '', chineseMeaning: '淋巴瘤', category: 'General Abdomen', protocolIds: ['IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+
+      // === B. HCC（共 3 筆）===
+      { id: 'HCC001', englishKeyword: 'Liver tumors with rupture', synonyms: [], abbreviation: '', chineseMeaning: '肝臟腫瘤併破裂', category: 'Hepatobiliary', protocolIds: ['HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '區分 with rupture', notes: '', reviewStatus: '已審核' },
+      { id: 'HCC002', englishKeyword: 'Liver tumors without rupture', synonyms: [], abbreviation: '', chineseMeaning: '肝臟腫瘤未破裂', category: 'Hepatobiliary', protocolIds: ['HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '區分 without rupture', notes: '', reviewStatus: '已審核' },
+      { id: 'HCC003', englishKeyword: 'Pancreas tumor (新診斷)', synonyms: ['Pancreas tumor'], abbreviation: '', chineseMeaning: '胰臟腫瘤', category: 'Hepatobiliary', protocolIds: ['HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '新診斷', notes: '', reviewStatus: '已審核' },
+
+      // === C. 泌尿科 HCC（共 7 筆）===
+      { id: 'URO001', englishKeyword: 'Urinary tract stone', synonyms: [], abbreviation: '', chineseMeaning: '泌尿道結石', category: 'Urology', protocolIds: ['URO_HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'URO002', englishKeyword: 'Hydronephrosis', synonyms: [], abbreviation: '', chineseMeaning: '腎水腫', category: 'Urology', protocolIds: ['URO_HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'URO003', englishKeyword: 'Renal tumor', synonyms: [], abbreviation: '', chineseMeaning: '腎臟腫瘤', category: 'Urology', protocolIds: ['URO_HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'URO004', englishKeyword: 'UB carcinoma', synonyms: [], abbreviation: '', chineseMeaning: '膀胱癌', category: 'Urology', protocolIds: ['URO_HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'URO005', englishKeyword: 'Renal, ureter TCC', synonyms: ['Renal TCC', 'Ureter TCC'], abbreviation: '', chineseMeaning: '腎臟/輸尿管泌尿上皮癌', category: 'Urology', protocolIds: ['URO_HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'URO006', englishKeyword: 'Prostate ca', synonyms: ['Prostate cancer'], abbreviation: '', chineseMeaning: '攝護腺癌', category: 'Urology', protocolIds: ['URO_HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '', notes: '', reviewStatus: '已審核' },
+      { id: 'URO007', englishKeyword: 'UB mass', synonyms: [], abbreviation: '', chineseMeaning: '膀胱腫塊', category: 'Urology', protocolIds: ['URO_HCC'], keywordType: 'Disease', matchingMode: 'Exact Phrase', independentTrigger: true, priority: 1, exclusionKeywords: [], matchingCondition: '已歸類至泌尿科 HCC', notes: '', reviewStatus: '已審核' }
+    ];
+
+    // Pending Review Database（共 9 筆：待確認醫囑，不可自動對應正式 Protocol）
+    const INITIAL_PENDING = [
+      { id: 'PENDING001', original: 'Spleen infarction', translation: '脾臟梗塞', originalProtocolLabel: 'IS+U', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['Spleen infarction'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING002', original: 'Testicular cancer', translation: '睪丸癌', originalProtocolLabel: '無', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['Testicular cancer'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING003', original: 'Pelvic mass with unknown origin', translation: '不明原因骨盆腔腫塊', originalProtocolLabel: '無', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['Pelvic mass with unknown origin'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING004', original: 'Spleen inflammatory', translation: '脾臟發炎', originalProtocolLabel: '無', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['Spleen inflammatory'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING005', original: 'Spleen mass', translation: '脾臟腫塊', originalProtocolLabel: '無', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['Spleen mass'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING006', original: '脾腫大', translation: '脾腫大', originalProtocolLabel: '無', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['脾腫大'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING007', original: '胃腫瘤', translation: '胃腫瘤', originalProtocolLabel: '無', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['胃腫瘤'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING008', original: 'Gastric cancer', translation: '胃癌', originalProtocolLabel: 'LD(G)', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['Gastric cancer'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' },
+      { id: 'PENDING009', original: 'Tumor staging', translation: '腫瘤分期', originalProtocolLabel: '無', protocolId: null, detectedKeywords: [], unmatchedKeywords: ['Tumor staging'], reason: '此醫囑尚未完成 Protocol 對應審核', status: 'pending', createdAt: '系統匯入' }
+    ];
+
+    const INITIAL_RULES = [];
+
+    // 離線備援醫學翻譯字典
+    const FALLBACK_DICT = {
+      'ileus': '腸阻塞', 'ischemia': '缺血', 'gi tract carcinoma': '腸胃道癌',
+      'diverticulitis': '憩室炎', 'internal bleeding': '內出血',
+      'obstructive jaundice': '阻塞性黃疸', 'appendicitis with rupture': '闌尾炎併破裂',
+      'appendicitis without rupture': '闌尾炎未破裂', 'appendicitis': '闌尾炎',
+      'intraabdominal infection': '腹內感染', 'abscess': '膿瘍',
+      'biliary tract infection': '膽道感染', 'cholangitis': '膽管炎', 'cholecystitis': '膽囊炎',
+      'gyn tumor': '婦科腫瘤', 'endometrial cancer': '子宮內膜癌', 'ovary ca': '卵巢癌',
+      'ovarian cancer': '卵巢癌', 'rectal cancer': '直腸癌', 'colon cancer': '大腸癌',
+      'sigmoid colon cancer': '乙狀結腸癌', 'lymphoma': '淋巴瘤',
+      'liver tumors with rupture': '肝臟腫瘤併破裂', 'liver tumors without rupture': '肝臟腫瘤未破裂',
+      'liver tumor': '肝臟腫瘤', 'pancreas tumor': '胰臟腫瘤', 'urinary tract stone': '泌尿道結石',
+      'hydronephrosis': '腎水腫', 'renal tumor': '腎臟腫瘤', 'ub carcinoma': '膀胱癌',
+      'ub mass': '膀胱腫塊', 'prostate ca': '攝護腺癌', 'prostate cancer': '攝護腺癌',
+      'spleen infarction': '脾臟梗塞', 'testicular cancer': '睪丸癌',
+      'pelvic mass with unknown origin': '不明原因骨盆腔腫塊', 'spleen inflammatory': '脾臟發炎',
+      'spleen mass': '脾臟腫塊', 'gastric cancer': '胃癌', 'tumor staging': '腫瘤分期',
+      'r/o': '疑似 (R/O)', 'f/u': '追蹤 (F/U)', 's/p': '術後 (S/P)'
+    };
+
+    // 工具：跳脫正規表達式特殊字元
+    function escapeRegex(str) {
+      return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    // 工具：帶 Word Boundary 的英文／中文比對（不區分大小寫）
+    function matchesTermWithBoundary(text, term) {
+      if (!text || !term) return false;
+      const cleanTerm = term.trim();
+      if (!cleanTerm) return false;
+      const hasChinese = /[\u4e00-\u9fff]/.test(cleanTerm);
+      if (hasChinese) {
+        return text.toLowerCase().includes(cleanTerm.toLowerCase());
+      }
+      const regex = new RegExp(`\\b${escapeRegex(cleanTerm)}\\b`, 'i');
+      return regex.test(text);
+    }
+
+    // 呼叫 Google 翻譯（繁體中文）並附離線字典備援
+    async function translateIndication(text) {
+      if (!text.trim()) return { translation: '', unknownAbbrs: [] };
+
+      const abbrMatches = text.match(/\b[A-Z]{2,5}(?:\([A-Z]\))?\b/g) || [];
+      const knownAbbrs = ['CT', 'HCC', 'PE', 'TBI', 'IV', 'NC', 'CE', 'MRI', 'GYN', 'PPI', 'UB', 'TCC', 'GI', 'IS', 'LD'];
+      const unknownAbbrs = [...new Set(abbrMatches.filter(a => !knownAbbrs.includes(a.toUpperCase())))];
+
+      try {
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(text)}`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('Network response was not ok');
+        const data = await res.json();
+        const translated = (data[0] || []).map(item => item[0]).join('');
+        return { translation: translated || text, unknownAbbrs };
+      } catch (e) {
+        let fallback = text;
+        Object.entries(FALLBACK_DICT)
+          .sort((a, b) => b[0].length - a[0].length)
+          .forEach(([en, zh]) => {
+            const reg = new RegExp(`\\b${escapeRegex(en)}\\b`, 'gi');
+            fallback = fallback.replace(reg, zh);
+          });
+        return { translation: fallback, unknownAbbrs };
+      }
+    }
+
+    // 核心分層式關鍵字比對引擎
+    async function analyzeOrder(text, keywords, protocols, rules, orderCount = 1, pendingList = []) {
+      const cleanText = text.trim();
+      const { translation, unknownAbbrs } = await translateIndication(cleanText);
+
+      // 1. 檢查是否命中待確認醫囑清單（Pending Review）
+      const matchedPending = (pendingList || []).filter(item =>
+        (item.status === 'pending' || item.status === '待處理') &&
+        (matchesTermWithBoundary(cleanText, item.original) || matchesTermWithBoundary(translation, item.original))
+      );
+
+      // 2. 僅使用「已審核」的關鍵字進行正式比對
+      const approvedKeywords = keywords.filter(k => k.reviewStatus === '已審核');
+
+      const rawMatches = approvedKeywords.filter(k => {
+        const excluded = (k.exclusionKeywords || []).some(ex =>
+          matchesTermWithBoundary(cleanText, ex) || matchesTermWithBoundary(translation, ex)
+        );
+        if (excluded) return false;
+
+        const terms = [k.englishKeyword, ...(k.synonyms || []), k.abbreviation, k.chineseMeaning].filter(Boolean);
+        return terms.some(t => matchesTermWithBoundary(cleanText, t) || matchesTermWithBoundary(translation, t));
+      });
+
+      // 3. 分層優先順序排序：Exact Phrase -> Word Combination -> Single Word，同層依字詞長度與 Priority 排序
+      const modeOrder = { 'Exact Phrase': 1, 'Word Combination': 2, 'Single Word': 3 };
+      const sortedMatches = [...rawMatches].sort((a, b) => {
+        const ma = modeOrder[a.matchingMode || 'Exact Phrase'] || 3;
+        const mb = modeOrder[b.matchingMode || 'Exact Phrase'] || 3;
+        if (ma !== mb) return ma - mb;
+        const pa = a.priority || 1;
+        const pb = b.priority || 1;
+        if (pa !== pb) return pa - pb;
+        return b.englishKeyword.length - a.englishKeyword.length;
+      });
+
+      // 4. 命中覆蓋機制（Suppressed / Covered）
+      const acceptedPhrases = [];
+      const matchedKeywords = [];
+      const suppressedKeywords = [];
+
+      sortedMatches.forEach(k => {
+        const isCovered = acceptedPhrases.some(parent =>
+          parent.englishKeyword.toLowerCase() !== k.englishKeyword.toLowerCase() &&
+          parent.englishKeyword.toLowerCase().includes(k.englishKeyword.toLowerCase())
+        );
+
+        if (isCovered) {
+          suppressedKeywords.push({ ...k, suppressReason: '已被完整詞組涵蓋' });
+        } else if (k.independentTrigger === false) {
+          suppressedKeywords.push({ ...k, suppressReason: '設定為不可單獨觸發' });
+        } else {
+          acceptedPhrases.push(k);
+          matchedKeywords.push(k);
+        }
+      });
+
+      // 5. 特殊規則檢查
+      const approvedRules = rules.filter(r => r.reviewStatus === '已審核');
+      const triggeredRules = [];
+      const excludedRules = [];
+
+      approvedRules.forEach(rule => {
+        if (matchesTermWithBoundary(cleanText, rule.triggerKeyword) || matchesTermWithBoundary(translation, rule.triggerKeyword)) {
+          const hasAllReq = !rule.requiredKeywords?.length || rule.requiredKeywords.every(rk =>
+            matchesTermWithBoundary(cleanText, rk) || matchesTermWithBoundary(translation, rk)
+          );
+          const hasExcl = (rule.exclusionKeywords || []).some(ek =>
+            matchesTermWithBoundary(cleanText, ek) || matchesTermWithBoundary(translation, ek)
+          );
+          if (hasExcl) excludedRules.push(rule);
+          else if (hasAllReq) triggeredRules.push(rule);
+        }
+      });
+
+      const unmatchedNotice = matchedKeywords.length === 0 ? [cleanText] : [];
+
+      // 若有命中未定義縮寫且沒有正式命中關鍵字
+      if (unknownAbbrs.length > 0 && matchedKeywords.length === 0 && matchedPending.length === 0) {
+        return {
+          original: cleanText, translation, orderCount, status: 'red', statusLabel: '無法判斷（發現未定義縮寫）',
+          statusDesc: '發現尚未建立對應資料的英文縮寫，請勿直接推測選擇 Protocol。',
+          reasonType: 'UNKNOWN_ABBR', unknownAbbrs, matchedKeywords, suppressedKeywords, rawMatches,
+          triggeredRules, excludedRules, candidateProtocols: [], unmatchedKeywords: unknownAbbrs, matchedPending: [],
+          nextSteps: ['確認該縮寫之正式醫學全名', '必要時聯繫開單醫師', '點擊下方按鈕提交至待確認清單']
+        };
+      }
+
+      // 若未命中任何正式關鍵字與規則
+      if (matchedKeywords.length === 0 && triggeredRules.length === 0) {
+        if (matchedPending.length > 0) {
+          return {
+            original: cleanText, translation, orderCount, status: 'yellow', statusLabel: '待確認（尚未審核）',
+            statusDesc: '此醫囑尚未完成 Protocol 對應審核。',
+            reasonType: 'PENDING_MATCH', matchedPending,
+            unknownAbbrs: [], matchedKeywords, suppressedKeywords, rawMatches, triggeredRules, excludedRules,
+            candidateProtocols: [], unmatchedKeywords: matchedPending.map(p => p.original),
+            nextSteps: [
+              '此醫囑目前位於 Pending Review 清單，系統不得自動推薦正式 Protocol',
+              '請管理者至後台指定至 IS、HCC、URO_HCC 或其他新增的 Protocol',
+              '原始 Protocol Label 僅供參考，不代表已確認的 Protocol'
+            ]
+          };
+        }
+        return {
+          original: cleanText, translation, orderCount, status: 'red', statusLabel: '無法判斷（資料庫無對應或僅命中通用詞）',
+          statusDesc: suppressedKeywords.length > 0
+            ? '僅辨識到通用詞或已被標記為不可單獨觸發的關鍵字，無法直接判斷 Protocol。'
+            : '目前無法依照院內資料庫明確判斷 Protocol，請進一步確認。',
+          reasonType: excludedRules.length > 0 ? 'RULE_EXCLUDED' : 'NO_MATCH',
+          unknownAbbrs: [], matchedKeywords, suppressedKeywords, rawMatches, triggeredRules, excludedRules,
+          candidateProtocols: [], unmatchedKeywords: unmatchedNotice, matchedPending: [],
+          nextSteps: [
+            excludedRules.length > 0 ? `已觸發排除規則（${excludedRules[0].ruleName}），故不自動推薦` : '確認醫師想評估的器官與檢查目的',
+            '確認是否需要特定掃描期別',
+            '必要時聯繫開單醫師並提交至待確認清單'
+          ]
+        };
+      }
+
+      // 6. 彙整候選 Protocol
+      const candidateProtoIds = new Set();
+      triggeredRules.forEach(r => { if (r.suggestedProtocolId) candidateProtoIds.add(r.suggestedProtocolId); });
+      if (candidateProtoIds.size === 0) {
+        matchedKeywords.forEach(k => (k.protocolIds || []).forEach(pid => candidateProtoIds.add(pid)));
+      }
+      const candidateProtocols = protocols.filter(p => candidateProtoIds.has(p.id) && p.reviewStatus === '已審核');
+
+      if (candidateProtocols.length > 1) {
+        return {
+          original: cleanText, translation, orderCount, status: 'yellow', statusLabel: '有多種可能',
+          statusDesc: '目前存在多種可能的 Protocol，請進一步確認。',
+          reasonType: 'MULTIPLE_MATCH', unknownAbbrs: [], matchedKeywords, suppressedKeywords, rawMatches,
+          triggeredRules, excludedRules, candidateProtocols, unmatchedKeywords: [], matchedPending,
+          nextSteps: ['比較各候選 Protocol 的掃描期別與範圍差異', '依臨床需求人工確認最終執行方式']
+        };
+      }
+
+      return {
+        original: cleanText, translation, orderCount, status: 'green', statusLabel: '明確符合',
+        statusDesc: '資料庫有明確對應，建議參考此 Protocol。',
+        reasonType: 'EXACT_MATCH', unknownAbbrs: [], matchedKeywords, suppressedKeywords, rawMatches,
+        triggeredRules, excludedRules, candidateProtocols, unmatchedKeywords: [], matchedPending, nextSteps: []
+      };
+    }
+
+    function App() {
+      const [activeTab, setActiveTab] = useState('home');
+      const [isAdmin, setIsAdmin] = useState(false);
+      const [showLoginModal, setShowLoginModal] = useState(false);
+      const [loginPass, setLoginPass] = useState('');
+
+      const storedVersion = localStorage.getItem('rpa_db_version');
+      const isOutdated = storedVersion !== DB_VERSION;
+
+      const [protocols, setProtocols] = useState(() => {
+        if (isOutdated) return INITIAL_PROTOCOLS;
+        try { return JSON.parse(localStorage.getItem('rpa_protocols')) || INITIAL_PROTOCOLS; } catch { return INITIAL_PROTOCOLS; }
+      });
+      const [keywords, setKeywords] = useState(() => {
+        if (isOutdated) return INITIAL_KEYWORDS;
+        try { return JSON.parse(localStorage.getItem('rpa_keywords')) || INITIAL_KEYWORDS; } catch { return INITIAL_KEYWORDS; }
+      });
+      const [rules, setRules] = useState(() => {
+        if (isOutdated) return INITIAL_RULES;
+        try { return JSON.parse(localStorage.getItem('rpa_rules')) || INITIAL_RULES; } catch { return INITIAL_RULES; }
+      });
+      const [pendingList, setPendingList] = useState(() => {
+        if (isOutdated) return INITIAL_PENDING;
+        try { return JSON.parse(localStorage.getItem('rpa_pending')) || INITIAL_PENDING; } catch { return INITIAL_PENDING; }
+      });
+
+      useEffect(() => {
+        localStorage.setItem('rpa_db_version', DB_VERSION);
+        localStorage.setItem('rpa_protocols', JSON.stringify(protocols));
+      }, [protocols]);
+      useEffect(() => localStorage.setItem('rpa_keywords', JSON.stringify(keywords)), [keywords]);
+      useEffect(() => localStorage.setItem('rpa_rules', JSON.stringify(rules)), [rules]);
+      useEffect(() => localStorage.setItem('rpa_pending', JSON.stringify(pendingList)), [pendingList]);
+
+      const [orderCount, setOrderCount] = useState(1);
+      const [order1Text, setOrder1Text] = useState('');
+      const [result1, setResult1] = useState(null);
+      const [isAnalyzing, setIsAnalyzing] = useState(false);
+      const [toastMsg, setToastMsg] = useState('');
+
+      const showToast = (msg) => {
+        setToastMsg(msg);
+        setTimeout(() => setToastMsg(''), 3000);
+      };
+
+      const handleResetDefaults = () => {
+        localStorage.setItem('rpa_db_version', DB_VERSION);
+        setProtocols(INITIAL_PROTOCOLS);
+        setKeywords(INITIAL_KEYWORDS);
+        setRules(INITIAL_RULES);
+        setPendingList(INITIAL_PENDING);
+        showToast('已覆蓋還原為最新院內資料庫（IS 18 / HCC 3 / 泌尿科 HCC 7 / 待確認 9，共 37 筆）');
+      };
+
+      const handleAnalyze = async () => {
+        if (!order1Text.trim()) return showToast('請輸入英文醫囑（Clinical Indication）');
+        setIsAnalyzing(true);
+        try {
+          const r1 = await analyzeOrder(order1Text, keywords, protocols, rules, orderCount, pendingList);
+          setResult1(r1);
+        } catch (err) {
+          showToast('翻譯或分析時發生錯誤，請稍後再試');
+        } finally {
+          setIsAnalyzing(false);
+        }
+      };
+
+      const handleSubmitPending = (res) => {
+        const newItem = {
+          id: 'PR-' + Date.now().toString().slice(-6),
+          original: res.original,
+          translation: res.translation,
+          originalProtocolLabel: '無',
+          protocolId: null,
+          detectedKeywords: (res.matchedKeywords || []).map(k => k.englishKeyword),
+          unmatchedKeywords: res.unmatchedKeywords || [],
+          reason: res.statusDesc,
+          status: 'pending',
+          createdAt: new Date().toLocaleString('zh-TW')
+        };
+        setPendingList([newItem, ...pendingList]);
+        showToast('已成功提交至待確認清單 (Pending Review)');
+      };
+
+      const handleAdminLogin = (e) => {
+        e.preventDefault();
+        if (loginPass === 'admin123') {
+          setIsAdmin(true);
+          setShowLoginModal(false);
+          setLoginPass('');
+          showToast('已登入管理者模式');
+        } else {
+          showToast('密碼錯誤（預設測試密碼：admin123）');
+        }
+      };
+
+      return (
+        <div className="min-h-screen flex flex-col">
+          {/* 頂部導覽列 */}
+          <header className="bg-slate-900 text-white shadow-md sticky top-0 z-30">
+            <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center space-x-3">
+                <div className="w-9 h-9 bg-sky-500 rounded-lg flex items-center justify-center font-bold text-lg">R</div>
+                <div>
+                  <h1 className="text-lg font-bold leading-tight">Radiology Protocol Assistant</h1>
+                  <p className="text-xs text-sky-200">放射科醫囑翻譯與 CT Protocol 智慧輔助系統</p>
+                </div>
+              </div>
+
+              <nav className="flex flex-wrap items-center gap-1 sm:gap-2 text-sm">
+                <button onClick={() => setActiveTab('home')} className={`px-3 py-1.5 rounded-md font-medium ${activeTab === 'home' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>首頁分析</button>
+                {isAdmin && (
+                  <>
+                    <button onClick={() => setActiveTab('keywords')} className={`px-3 py-1.5 rounded-md font-medium ${activeTab === 'keywords' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>Keyword DB</button>
+                    <button onClick={() => setActiveTab('protocols')} className={`px-3 py-1.5 rounded-md font-medium ${activeTab === 'protocols' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>Protocol DB</button>
+                    <button onClick={() => setActiveTab('rules')} className={`px-3 py-1.5 rounded-md font-medium ${activeTab === 'rules' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>Special Rules</button>
+                    <button onClick={() => setActiveTab('pending')} className={`px-3 py-1.5 rounded-md font-medium flex items-center gap-1 ${activeTab === 'pending' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                      Pending Review
+                      {pendingList.filter(i => i.status === 'pending' || i.status === '待處理').length > 0 && (
+                        <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full">{pendingList.filter(i => i.status === 'pending' || i.status === '待處理').length}</span>
+                      )}
+                    </button>
+                  </>
+                )}
+                {isAdmin ? (
+                  <button onClick={() => { setIsAdmin(false); setActiveTab('home'); showToast('已登出管理者模式'); }} className="ml-2 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-md text-xs">登出管理者</button>
+                ) : (
+                  <button onClick={() => setShowLoginModal(true)} className="ml-2 px-3 py-1.5 bg-sky-700 hover:bg-sky-600 rounded-md text-xs">管理者登入</button>
+                )}
+              </nav>
+            </div>
+          </header>
+
+          {toastMsg && (
+            <div className="fixed bottom-5 right-5 z-50 bg-slate-800 text-white px-4 py-2.5 rounded-lg shadow-lg text-sm">
+              {toastMsg}
+            </div>
+          )}
+
+          <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+            <div className="mb-5 bg-sky-50 border border-sky-200 text-sky-900 text-xs px-4 py-2.5 rounded-lg flex items-start gap-2">
+              <span className="font-bold">⚠️ 醫療決策輔助與隱私聲明：</span>
+              <span>本系統為輔助參考工具，所有建議均以院內已審核資料庫為依據。請勿輸入病人姓名、病歷號等任何身分識別資訊（PHI）。顏色標示僅代表「資料庫比對狀態」，不代表醫療風險等級。</span>
+            </div>
+
+            {activeTab === 'home' && (
+              <div className="space-y-6">
+                <div className="card p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-bold text-slate-800">請貼上英文醫囑（Clinical Indication）</label>
+                    <button onClick={() => { setOrder1Text(''); setResult1(null); }} className="text-xs text-slate-500 hover:text-red-600">清除內容</button>
+                  </div>
+                  <textarea
+                    rows="6"
+                    value={order1Text}
+                    onChange={e => setOrder1Text(e.target.value)}
+                    placeholder="請從 HIS 複製並貼上英文檢查醫囑（可輸入大量文字，系統將自動辨識背景片語）"
+                    className="w-full border border-slate-300 rounded-lg p-3 text-sm focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-600 mr-1">檢查單數量：</span>
+                      <button onClick={() => setOrderCount(1)} className={`px-3.5 py-2 rounded-lg text-xs font-semibold border ${orderCount === 1 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}>1 張檢查單</button>
+                      <button onClick={() => setOrderCount(2)} className={`px-3.5 py-2 rounded-lg text-xs font-semibold border ${orderCount === 2 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}>2 張檢查單</button>
+                      <button onClick={handleAnalyze} disabled={isAnalyzing} className="ml-2 px-6 py-2 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white font-semibold rounded-lg shadow-sm text-sm">
+                        {isAnalyzing ? '翻譯與分析中...' : '翻譯與分析'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                    <span className="text-xs text-slate-400">快速測試：</span>
+                    <button onClick={() => { setOrder1Text('Ileus'); setOrderCount(1); }} className="text-xs px-2.5 py-1 bg-white border border-slate-300 rounded hover:bg-slate-50 text-slate-600">Ileus</button>
+                    <button onClick={() => { setOrder1Text('GYN tumor'); setOrderCount(1); }} className="text-xs px-2.5 py-1 bg-white border border-slate-300 rounded hover:bg-slate-50 text-slate-600">GYN tumor</button>
+                    <button onClick={() => { setOrder1Text('UB mass'); setOrderCount(1); }} className="text-xs px-2.5 py-1 bg-white border border-slate-300 rounded hover:bg-slate-50 text-slate-600">UB mass</button>
+                    <button onClick={() => { setOrder1Text('Liver tumors with rupture'); setOrderCount(1); }} className="text-xs px-2.5 py-1 bg-white border border-slate-300 rounded hover:bg-slate-50 text-slate-600">Liver tumors with rupture</button>
+                    <button onClick={() => { setOrder1Text('Gastric cancer'); setOrderCount(1); }} className="text-xs px-2.5 py-1 bg-white border border-slate-300 rounded hover:bg-slate-50 text-slate-600">Gastric cancer (待確認)</button>
+                  </div>
+                </div>
+
+                {result1 && <AnalysisResultCard title="分析結果" result={result1} onSubmitPending={() => handleSubmitPending(result1)} />}
+              </div>
+            )}
+
+            {activeTab === 'keywords' && isAdmin && (
+              <KeywordAdmin keywords={keywords} setKeywords={setKeywords} protocols={protocols} pendingList={pendingList} showToast={showToast} onResetDefaults={handleResetDefaults} />
+            )}
+
+            {activeTab === 'protocols' && isAdmin && (
+              <ProtocolAdmin protocols={protocols} setProtocols={setProtocols} showToast={showToast} onResetDefaults={handleResetDefaults} />
+            )}
+
+            {activeTab === 'rules' && isAdmin && (
+              <RulesAdmin rules={rules} setRules={setRules} protocols={protocols} showToast={showToast} />
+            )}
+
+            {activeTab === 'pending' && isAdmin && (
+              <PendingAdmin pendingList={pendingList} setPendingList={setPendingList} keywords={keywords} setKeywords={setKeywords} protocols={protocols} showToast={showToast} />
+            )}
+          </main>
+
+          {showLoginModal && (
+            <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4">
+              <div className="card p-6 w-full max-w-sm">
+                <h3 className="text-lg font-bold text-slate-900 mb-1">管理者登入</h3>
+                <p className="text-xs text-slate-500 mb-4">測試預設密碼：<code className="bg-slate-100 px-1 py-0.5 rounded">admin123</code></p>
+                <form onSubmit={handleAdminLogin} className="space-y-3">
+                  <input type="password" value={loginPass} onChange={e => setLoginPass(e.target.value)} placeholder="請輸入管理密碼" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500" autoFocus />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setShowLoginModal(false)} className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg">取消</button>
+                    <button type="submit" className="px-4 py-2 text-sm bg-sky-600 text-white rounded-lg hover:bg-sky-700 font-medium">登入</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function AnalysisResultCard({ title, result, onSubmitPending }) {
+      const badgeClass = result.status === 'green' ? 'badge-green' : result.status === 'yellow' ? 'badge-yellow' : 'badge-red';
+      return (
+        <div className="card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold text-slate-900">{title}</h3>
+              <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">{result.orderCount} 張檢查單模式</span>
+            </div>
+            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${badgeClass}`}>{result.statusLabel}</span>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3 text-sm">
+            <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+              <div className="text-xs text-slate-500 mb-1">原始英文醫囑（保留原文）</div>
+              <div className="font-medium text-slate-900 break-words whitespace-pre-wrap">{result.original}</div>
+            </div>
+            <div className="bg-sky-50/60 p-3 rounded-lg border border-sky-100">
+              <div className="text-xs text-sky-700 mb-1">繁體中文翻譯</div>
+              <div className="font-medium text-slate-900 break-words whitespace-pre-wrap">{result.translation}</div>
+            </div>
+          </div>
+
+          <div className="text-sm space-y-2">
+            <span className="text-xs font-bold text-slate-500 block">辨識與命中關鍵字</span>
+            {result.matchedKeywords.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {result.matchedKeywords.map(k => (
+                  <span key={k.id} className="px-2 py-0.5 bg-sky-100 text-sky-800 text-xs rounded border border-sky-200 font-medium">
+                    {k.englishKeyword} [{k.matchingMode || 'Exact Phrase'}]
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="text-xs text-slate-400">未命中已審核且可獨立觸發之關鍵字</span>
+            )}
+            {result.suppressedKeywords?.length > 0 && (
+              <div className="text-xs text-slate-500">
+                <strong>已被涵蓋或限制觸發：</strong>
+                {result.suppressedKeywords.map(s => `${s.englishKeyword} (${s.suppressReason})`).join('、')}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-slate-50 p-3.5 rounded-lg border border-slate-200 text-sm">
+            <div className="font-semibold text-slate-800">{result.statusDesc}</div>
+          </div>
+
+          {result.candidateProtocols.length > 0 && (
+            <div className="space-y-3">
+              <div className="text-xs font-bold text-slate-500">建議參考 Protocol（來自院內已審核資料庫）</div>
+              {result.candidateProtocols.map(p => (
+                <div key={p.id} className="border border-sky-200 bg-white rounded-lg p-3.5 text-sm shadow-sm">
+                  <div className="flex justify-between items-start gap-2 mb-2">
+                    <div>
+                      <div className="font-bold text-sky-900 text-base">{p.name}</div>
+                      <div className="text-xs text-slate-500">代碼：{p.code}｜部位：{p.bodyRegion}</div>
+                    </div>
+                    <span className="text-[11px] px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-medium">已審核</span>
+                  </div>
+                  <div className="space-y-1.5 text-xs text-slate-700 mt-2">
+                    <div><strong>顯影劑需求：</strong>{p.contrast}</div>
+                    <div className="pt-1">
+                      <strong className="block mb-1">掃描期別與範圍：</strong>
+                      <div className="grid sm:grid-cols-2 gap-1.5">
+                        {(p.phases || []).map((ph, idx) => (
+                          <div key={idx} className="bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 flex items-center justify-between gap-2">
+                            <span className="font-bold text-sky-800">{ph.phase}</span>
+                            <span className="text-slate-600">{ph.range}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    {p.specialNotes && (
+                      <div className="text-amber-800 bg-amber-50 px-2 py-1 rounded mt-1"><strong>特殊注意事項：</strong>{p.specialNotes}</div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {result.status !== 'green' && (
+            <div className="border-t border-slate-200 pt-3">
+              <div className="text-xs font-bold text-slate-700 mb-1.5">建議下一步：</div>
+              <ul className="list-disc list-inside text-xs text-slate-600 space-y-1 mb-3">
+                {result.nextSteps.map((s, i) => <li key={i}>{s}</li>)}
+              </ul>
+              {result.reasonType !== 'PENDING_MATCH' && (
+                <button onClick={onSubmitPending} className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg">
+                  提交至待確認清單 (Pending Review)
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function KeywordAdmin({ keywords, setKeywords, protocols, pendingList = [], showToast, onResetDefaults }) {
+      const KEYWORD_TYPES = ['Anatomy', 'Symptom', 'Disease', 'Finding', 'Procedure', 'Other'];
+      const MATCHING_MODES = ['Exact Phrase', 'Word Combination', 'Single Word'];
+      const [search, setSearch] = useState('');
+      const [statusFilter, setStatusFilter] = useState('ALL');
+      const [form, setForm] = useState({
+        englishKeyword: '', synonyms: '', chineseMeaning: '', category: 'General Abdomen',
+        protocolIds: [protocols[0]?.id || 'IS'], keywordType: 'Disease', matchingMode: 'Exact Phrase',
+        independentTrigger: true, priority: 1, exclusionKeywords: '', reviewStatus: '已審核'
+      });
+
+      const stats = useMemo(() => {
+        const isCount = keywords.filter(k => k.protocolIds?.includes('IS')).length;
+        const hccCount = keywords.filter(k => k.protocolIds?.includes('HCC')).length;
+        const uroCount = keywords.filter(k => k.protocolIds?.includes('URO_HCC')).length;
+        const pendingCount = pendingList.filter(p => p.status === 'pending' || p.status === '待處理').length;
+        return { isCount, hccCount, uroCount, pendingCount, total: isCount + hccCount + uroCount + pendingCount };
+      }, [keywords, pendingList]);
+
+      const addKeyword = (e) => {
+        e.preventDefault();
+        if (!form.englishKeyword.trim()) return;
+        const newK = {
+          id: 'KW-' + Date.now(),
+          englishKeyword: form.englishKeyword.trim(),
+          synonyms: form.synonyms ? form.synonyms.split(',').map(s => s.trim()) : [],
+          abbreviation: '',
+          chineseMeaning: form.chineseMeaning.trim(),
+          category: form.category,
+          protocolIds: form.protocolIds,
+          keywordType: form.keywordType,
+          matchingMode: form.matchingMode,
+          independentTrigger: form.independentTrigger,
+          priority: Number(form.priority) || 1,
+          exclusionKeywords: form.exclusionKeywords ? form.exclusionKeywords.split(',').map(s => s.trim()) : [],
+          matchingCondition: '', notes: '', reviewStatus: form.reviewStatus
+        };
+        setKeywords([newK, ...keywords]);
+        setForm({ ...form, englishKeyword: '', synonyms: '', chineseMeaning: '', exclusionKeywords: '' });
+        showToast('已新增關鍵字，首頁立即生效');
+      };
+
+      const filtered = keywords.filter(k => {
+        const matchSearch = k.englishKeyword.toLowerCase().includes(search.toLowerCase()) || (k.chineseMeaning || '').includes(search);
+        const matchStatus = statusFilter === 'ALL' || k.reviewStatus === statusFilter;
+        return matchSearch && matchStatus;
+      });
+
+      return (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div className="card p-3.5 text-center">
+              <div className="text-xs text-slate-500">IS</div>
+              <div className="text-2xl font-bold text-slate-900">{stats.isCount}</div>
+            </div>
+            <div className="card p-3.5 text-center">
+              <div className="text-xs text-slate-500">HCC</div>
+              <div className="text-2xl font-bold text-slate-900">{stats.hccCount}</div>
+            </div>
+            <div className="card p-3.5 text-center">
+              <div className="text-xs text-slate-500">泌尿科 HCC</div>
+              <div className="text-2xl font-bold text-slate-900">{stats.uroCount}</div>
+            </div>
+            <div className="card p-3.5 text-center">
+              <div className="text-xs text-amber-700">待確認</div>
+              <div className="text-2xl font-bold text-amber-700">{stats.pendingCount}</div>
+            </div>
+            <div className="card p-3.5 text-center bg-sky-50 border-sky-200 col-span-2 sm:col-span-1">
+              <div className="text-xs text-sky-700 font-semibold">總計</div>
+              <div className="text-2xl font-bold text-sky-900">{stats.total}</div>
+            </div>
+          </div>
+
+          <div className="card p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">新增 Keyword Mapping（分層式比對設定）</h2>
+              <button type="button" onClick={onResetDefaults} className="text-xs px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg font-medium">
+                還原預設院內資料 (共 37 筆)
+              </button>
+            </div>
+            <form onSubmit={addKeyword} className="grid sm:grid-cols-2 md:grid-cols-3 gap-3 text-sm">
+              <input value={form.englishKeyword} onChange={e => setForm({ ...form, englishKeyword: e.target.value })} placeholder="英文關鍵字 *" className="border rounded-lg px-3 py-2" required />
+              <input value={form.synonyms} onChange={e => setForm({ ...form, synonyms: e.target.value })} placeholder="同義詞 (逗號分隔)" className="border rounded-lg px-3 py-2" />
+              <input value={form.chineseMeaning} onChange={e => setForm({ ...form, chineseMeaning: e.target.value })} placeholder="中文意義（選填）" className="border rounded-lg px-3 py-2" />
+              <select value={form.protocolIds[0]} onChange={e => setForm({ ...form, protocolIds: [e.target.value] })} className="border rounded-lg px-3 py-2">
+                {protocols.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <select value={form.keywordType} onChange={e => setForm({ ...form, keywordType: e.target.value })} className="border rounded-lg px-3 py-2">
+                {KEYWORD_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <select value={form.matchingMode} onChange={e => setForm({ ...form, matchingMode: e.target.value })} className="border rounded-lg px-3 py-2">
+                {MATCHING_MODES.map(m => <option key={m} value={m}>{m}</option>)}
+              </select>
+              <label className="flex items-center gap-2 text-xs px-2">
+                <input type="checkbox" checked={form.independentTrigger} onChange={e => setForm({ ...form, independentTrigger: e.target.checked })} />
+                允許單獨觸發 Protocol
+              </label>
+              <input value={form.exclusionKeywords} onChange={e => setForm({ ...form, exclusionKeywords: e.target.value })} placeholder="排除關鍵字 (逗號分隔)" className="border rounded-lg px-3 py-2" />
+              <button type="submit" className="bg-sky-600 text-white rounded-lg font-medium hover:bg-sky-700 py-2">新增並立即啟用</button>
+            </form>
+          </div>
+
+          <div className="card p-5 overflow-x-auto">
+            <div className="flex flex-wrap justify-between items-center mb-3 gap-2">
+              <h2 className="text-base font-bold text-slate-900">Order Phrase / Keyword Database ({filtered.length})</h2>
+              <div className="flex gap-2">
+                <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="border rounded-lg px-2 py-1.5 text-xs">
+                  <option value="ALL">全部狀態</option>
+                  <option value="已審核">已審核</option>
+                  <option value="待審核">待審核</option>
+                </select>
+                <input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜尋關鍵字..." className="border rounded-lg px-3 py-1.5 text-sm" />
+              </div>
+            </div>
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
+                <tr>
+                  <th className="p-2.5">ID</th>
+                  <th className="p-2.5">Phrase / Keyword</th>
+                  <th className="p-2.5">類型 / 模式</th>
+                  <th className="p-2.5">對應 Protocol</th>
+                  <th className="p-2.5">狀態</th>
+                  <th className="p-2.5">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filtered.map(k => (
+                  <tr key={k.id}>
+                    <td className="p-2.5 text-xs font-mono text-slate-400">{k.id}</td>
+                    <td className="p-2.5 font-medium">{k.englishKeyword}<div className="text-xs text-slate-400">{k.synonyms?.join(', ')}</div></td>
+                    <td className="p-2.5 text-xs">{k.keywordType} / {k.matchingMode}{!k.independentTrigger && <span className="ml-1 text-red-500">(不獨立觸發)</span>}</td>
+                    <td className="p-2.5 text-xs font-semibold text-sky-800">{(k.protocolIds || []).map(pid => protocols.find(p => p.id === pid)?.name || pid).join(' / ')}</td>
+                    <td className="p-2.5">
+                      <button
+                        onClick={() => setKeywords(keywords.map(item => item.id === k.id ? { ...item, reviewStatus: item.reviewStatus === '已審核' ? '待審核' : '已審核' } : item))}
+                        className={`text-xs px-2 py-0.5 rounded ${k.reviewStatus === '已審核' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}
+                      >
+                        {k.reviewStatus}
+                      </button>
+                    </td>
+                    <td className="p-2.5">
+                      <button onClick={() => setKeywords(keywords.filter(item => item.id !== k.id))} className="text-xs text-red-600 hover:underline">刪除</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    function ProtocolAdmin({ protocols, setProtocols, showToast, onResetDefaults }) {
+      const PHASE_OPTIONS = ['N/A', 'Routine', 'A', 'A1', 'V', 'D'];
+      const [form, setForm] = useState({
+        code: '', name: '', bodyRegion: 'General Abdomen', contrast: 'IV Contrast', specialNotes: '',
+        phases: [
+          { phase: 'N/A', range: '' },
+          { phase: 'N/A', range: '' },
+          { phase: 'N/A', range: '' },
+          { phase: 'N/A', range: '' }
+        ]
+      });
+
+      const updatePhaseRow = (idx, field, val) => {
+        const next = [...form.phases];
+        next[idx] = { ...next[idx], [field]: val };
+        setForm({ ...form, phases: next });
+      };
+
+      const addProto = (e) => {
+        e.preventDefault();
+        if (!form.name.trim()) return;
+        const validPhases = form.phases.filter(p => p.phase !== 'N/A' || p.range.trim() !== '');
+        setProtocols([{
+          id: form.code.trim() || 'P-' + Date.now(),
+          code: form.code.trim() || 'CT-NEW',
+          name: form.name.trim(),
+          bodyRegion: form.bodyRegion,
+          phases: validPhases,
+          scanPhase: validPhases.map(p => p.phase),
+          scanRange: validPhases.map(p => `${p.phase}: ${p.range}`).join('; '),
+          contrast: form.contrast,
+          description: '',
+          specialNotes: form.specialNotes,
+          reviewStatus: '已審核'
+        }, ...protocols]);
+        setForm({
+          code: '', name: '', bodyRegion: 'General Abdomen', contrast: 'IV Contrast', specialNotes: '',
+          phases: [{ phase: 'N/A', range: '' }, { phase: 'N/A', range: '' }, { phase: 'N/A', range: '' }, { phase: 'N/A', range: '' }]
+        });
+        showToast('已新增 Protocol');
+      };
+
+      return (
+        <div className="space-y-5">
+          <div className="card p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold">新增 Protocol</h2>
+              <button type="button" onClick={onResetDefaults} className="text-xs px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg font-medium">
+                還原預設院內資料 (IS / HCC / 泌尿科 HCC)
+              </button>
+            </div>
+            <form onSubmit={addProto} className="space-y-3 text-sm">
+              <div className="grid sm:grid-cols-2 md:grid-cols-4 gap-3">
+                <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Protocol 名稱 *" className="border rounded-lg px-3 py-2" required />
+                <input value={form.code} onChange={e => setForm({ ...form, code: e.target.value })} placeholder="代碼 (例: IS)" className="border rounded-lg px-3 py-2" />
+                <input value={form.bodyRegion} onChange={e => setForm({ ...form, bodyRegion: e.target.value })} placeholder="檢查部位" className="border rounded-lg px-3 py-2" />
+                <input value={form.contrast} onChange={e => setForm({ ...form, contrast: e.target.value })} placeholder="顯影劑需求" className="border rounded-lg px-3 py-2" />
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3 pt-1">
+                {form.phases.map((row, idx) => (
+                  <div key={idx} className="flex gap-2">
+                    <select value={row.phase} onChange={e => updatePhaseRow(idx, 'phase', e.target.value)} className="border rounded-lg px-2 py-2 bg-white w-28">
+                      {PHASE_OPTIONS.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                    </select>
+                    <input value={row.range} onChange={e => updatePhaseRow(idx, 'range', e.target.value)} placeholder={`期別 ${idx + 1} 掃描範圍`} className="border rounded-lg px-3 py-2 flex-1" />
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" className="bg-sky-600 text-white rounded-lg font-medium hover:bg-sky-700 px-5 py-2">儲存 Protocol</button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card p-5 overflow-x-auto">
+            <h2 className="text-base font-bold mb-3">Protocol Database ({protocols.length})</h2>
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-600 uppercase">
+                <tr>
+                  <th className="p-2.5">Protocol</th>
+                  <th className="p-2.5">部位</th>
+                  <th className="p-2.5">掃描期別與範圍</th>
+                  <th className="p-2.5">顯影劑</th>
+                  <th className="p-2.5">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {protocols.map(p => (
+                  <tr key={p.id}>
+                    <td className="p-2.5 font-medium">{p.name}<div className="text-xs text-slate-400">{p.code}</div></td>
+                    <td className="p-2.5">{p.bodyRegion}</td>
+                    <td className="p-2.5 text-xs space-y-1">
+                      {(p.phases || []).map((ph, i) => (
+                        <div key={i}><span className="font-bold text-sky-800">{ph.phase}</span>: {ph.range}</div>
+                      ))}
+                    </td>
+                    <td className="p-2.5 text-xs">{p.contrast}</td>
+                    <td className="p-2.5"><button onClick={() => setProtocols(protocols.filter(item => item.id !== p.id))} className="text-xs text-red-600 hover:underline">刪除</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    function RulesAdmin({ rules, setRules, protocols, showToast }) {
+      const [form, setForm] = useState({ ruleName: '', triggerKeyword: '', exclusionKeywords: '', suggestedProtocolId: protocols[0]?.id || '', explanation: '' });
+      const addRule = (e) => {
+        e.preventDefault();
+        setRules([{
+          id: 'r-' + Date.now(), ruleName: form.ruleName, triggerKeyword: form.triggerKeyword,
+          requiredKeywords: [], exclusionKeywords: form.exclusionKeywords ? form.exclusionKeywords.split(',').map(s => s.trim()) : [],
+          clinicalContext: '', suggestedProtocolId: form.suggestedProtocolId, explanation: form.explanation, manualConfirmation: false, reviewStatus: '已審核'
+        }, ...rules]);
+        setForm({ ruleName: '', triggerKeyword: '', exclusionKeywords: '', suggestedProtocolId: protocols[0]?.id || '', explanation: '' });
+        showToast('已新增特殊規則');
+      };
+      return (
+        <div className="space-y-5">
+          <div className="card p-5">
+            <h2 className="text-base font-bold mb-3">新增 Special Rule</h2>
+            <form onSubmit={addRule} className="grid sm:grid-cols-2 md:grid-cols-3 gap-3 text-sm">
+              <input value={form.ruleName} onChange={e => setForm({ ...form, ruleName: e.target.value })} placeholder="規則名稱 *" className="border rounded-lg px-3 py-2" required />
+              <input value={form.triggerKeyword} onChange={e => setForm({ ...form, triggerKeyword: e.target.value })} placeholder="觸發關鍵字 *" className="border rounded-lg px-3 py-2" required />
+              <input value={form.exclusionKeywords} onChange={e => setForm({ ...form, exclusionKeywords: e.target.value })} placeholder="排除關鍵字 (逗號分隔)" className="border rounded-lg px-3 py-2" />
+              <select value={form.suggestedProtocolId} onChange={e => setForm({ ...form, suggestedProtocolId: e.target.value })} className="border rounded-lg px-3 py-2">
+                {protocols.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <input value={form.explanation} onChange={e => setForm({ ...form, explanation: e.target.value })} placeholder="判斷原因說明" className="border rounded-lg px-3 py-2" />
+              <button type="submit" className="bg-sky-600 text-white rounded-lg font-medium hover:bg-sky-700 py-2">儲存規則</button>
+            </form>
+          </div>
+          <div className="card p-5 overflow-x-auto">
+            <h2 className="text-base font-bold mb-3">Special Rules ({rules.length})</h2>
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-600 uppercase">
+                <tr><th className="p-2.5">規則名稱</th><th className="p-2.5">觸發</th><th className="p-2.5">排除條件</th><th className="p-2.5">建議 Protocol</th><th className="p-2.5">操作</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rules.map(r => (
+                  <tr key={r.id}>
+                    <td className="p-2.5 font-medium">{r.ruleName}</td>
+                    <td className="p-2.5">{r.triggerKeyword}</td>
+                    <td className="p-2.5 text-xs text-red-600">{r.exclusionKeywords?.join(', ') || '無'}</td>
+                    <td className="p-2.5">{protocols.find(p => p.id === r.suggestedProtocolId)?.name}</td>
+                    <td className="p-2.5"><button onClick={() => setRules(rules.filter(item => item.id !== r.id))} className="text-xs text-red-600 hover:underline">刪除</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    function PendingAdmin({ pendingList, setPendingList, keywords, setKeywords, protocols, showToast }) {
+      const [selectedProto, setSelectedProto] = useState({});
+
+      const updateStatus = (id, status) => {
+        setPendingList(pendingList.map(i => i.id === id ? { ...i, status } : i));
+        showToast(`已更新狀態為：${status}`);
+      };
+
+      const assignToProtocol = (item) => {
+        const targetProtoId = selectedProto[item.id] || protocols[0]?.id;
+        if (!targetProtoId) return showToast('請先選擇要指派的 Protocol');
+        if (keywords.some(k => k.englishKeyword.toLowerCase() === item.original.toLowerCase())) {
+          return showToast('Order Phrase Database 已存在相同醫囑片語');
+        }
+        const proto = protocols.find(p => p.id === targetProtoId);
+        setKeywords([
+          {
+            id: 'KW-' + Date.now(),
+            englishKeyword: item.original,
+            synonyms: [],
+            abbreviation: '',
+            chineseMeaning: item.translation || '',
+            category: proto?.bodyRegion || 'General Abdomen',
+            protocolIds: [targetProtoId],
+            keywordType: 'Disease',
+            matchingMode: 'Exact Phrase',
+            independentTrigger: true,
+            priority: 1,
+            exclusionKeywords: [],
+            matchingCondition: '由待確認清單審核轉入',
+            notes: item.originalProtocolLabel ? `原標註: ${item.originalProtocolLabel}` : '',
+            reviewStatus: '已審核'
+          },
+          ...keywords
+        ]);
+        updateStatus(item.id, '已確認');
+        showToast(`已將「${item.original}」正式歸類至 ${proto?.name || targetProtoId}`);
+      };
+
+      const pendingCount = pendingList.filter(i => i.status === 'pending' || i.status === '待處理').length;
+
+      return (
+        <div className="card p-5">
+          <h2 className="text-base font-bold mb-3">Pending Review 待確認醫囑清單（待審核 {pendingCount} / 共 {pendingList.length} 筆）</h2>
+          {pendingList.length === 0 ? (
+            <p className="text-sm text-slate-500">目前沒有待確認的醫囑項目。</p>
+          ) : (
+            <div className="space-y-3">
+              {pendingList.map(item => (
+                <div key={item.id} className="border border-slate-200 rounded-lg p-4 text-sm flex flex-wrap justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      <span className="text-xs font-mono text-slate-400 mr-2">{item.id}</span>
+                      {item.original}
+                      {item.originalProtocolLabel && item.originalProtocolLabel !== '無' && (
+                        <span className="ml-2 px-1.5 py-0.5 text-[11px] rounded bg-purple-100 text-purple-800 font-semibold">
+                          原標註：{item.originalProtocolLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-600 mt-0.5">翻譯：{item.translation}</div>
+                    <div className="text-xs text-amber-700 mt-1">狀態說明：{item.reason}</div>
+                    <div className="text-xs text-slate-400 mt-1">提交時間：{item.createdAt}｜審核狀態：{item.status}</div>
+                  </div>
+                  {(item.status === 'pending' || item.status === '待處理') ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedProto[item.id] || protocols[0]?.id || ''}
+                        onChange={e => setSelectedProto({ ...selectedProto, [item.id]: e.target.value })}
+                        className="border border-slate-300 rounded px-2 py-1.5 text-xs bg-white"
+                      >
+                        {protocols.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                      <button onClick={() => assignToProtocol(item)} className="px-3 py-1.5 bg-sky-600 text-white text-xs rounded hover:bg-sky-700 font-medium">確認並轉入正式資料庫</button>
+                      <button onClick={() => updateStatus(item.id, '不採用')} className="px-3 py-1.5 bg-slate-200 text-slate-700 text-xs rounded hover:bg-slate-300">退回 / 不採用</button>
+                    </div>
+                  ) : (
+                    <span className="text-xs px-2.5 py-1 rounded bg-slate-100 text-slate-600 self-center font-medium">{item.status}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
